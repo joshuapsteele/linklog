@@ -276,7 +276,7 @@ func (s *Server) adminPostMetadata(w http.ResponseWriter, r *http.Request) {
 	}
 
 	meta := FetchPageMeta(link.URL)
-	overwriteTitle := strings.TrimSpace(link.Title) == "" || strings.TrimSpace(link.Title) == link.URL
+	overwriteTitle := shouldOverwriteFetchedTitle(link.Title, link.URL)
 	if meta.Title == "" {
 		meta.Title = link.URL
 	}
@@ -293,6 +293,20 @@ func (s *Server) adminPostMetadata(w http.ResponseWriter, r *http.Request) {
 	}
 
 	http.Redirect(w, r, fmt.Sprintf("/admin/links/%d/edit?flash=Metadata+refetched", link.ID), http.StatusSeeOther)
+}
+
+func shouldOverwriteFetchedTitle(existingTitle, linkURL string) bool {
+	title := strings.TrimSpace(existingTitle)
+	if title == "" || title == linkURL {
+		return true
+	}
+
+	if !isYouTubeURL(linkURL) {
+		return false
+	}
+
+	normalized := strings.Trim(title, " -|")
+	return strings.EqualFold(normalized, "youtube")
 }
 
 // --- Helpers ---

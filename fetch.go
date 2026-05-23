@@ -1,14 +1,18 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
 	"golang.org/x/net/html"
 )
+
+var youtubeOEmbedEndpoint = "https://www.youtube.com/oembed"
 
 // PageMeta holds metadata extracted from a fetched URL.
 type PageMeta struct {
@@ -35,6 +39,10 @@ func FetchPageMeta(rawURL string) PageMeta {
 		},
 	}
 
+	if meta, ok := fetchYouTubeOEmbed(client, rawURL); ok {
+		return meta
+	}
+
 	req, err := http.NewRequest("GET", rawURL, nil)
 	if err != nil {
 		return fallback
@@ -57,6 +65,77 @@ func FetchPageMeta(rawURL string) PageMeta {
 	// Limit how much we read to avoid pulling in huge pages.
 	limited := io.LimitReader(resp.Body, 1<<20) // 1MB
 	return extractMeta(limited, rawURL)
+}
+
+func fetchYouTubeOEmbed(client *http.Client, rawURL string) (PageMeta, bool) {
+	if !isYouTubeURL(rawURL) {
+		return PageMeta{}, false
+	}
+
+	endpoint, err := url.Parse(youtubeOEmbedEndpoint)
+	if err != nil {
+		return PageMeta{}, false
+	}
+	q := endpoint.Query()
+	q.Set("format", "json")
+	q.Set("url", rawURL)
+	endpoint.RawQuery = q.Encode()
+
+	req, err := http.NewRequest("GET", endpoint.String(), nil)
+	if err != nil {
+		return PageMeta{}, false
+	}
+	req.Header.Set("User-Agent", "LinkLog/1.0 (+https://links.joshuapsteele.com)")
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return PageMeta{}, false
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return PageMeta{}, false
+	}
+
+	var payload struct {
+		Title        string `json:"title"`
+		ProviderName string `json:"provider_name"`
+		ThumbnailURL string `json:"thumbnail_url"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&payload); err != nil {
+		return PageMeta{}, false
+	}
+
+	title := strings.TrimSpace(payload.Title)
+	if title == "" {
+		return PageMeta{}, false
+	}
+
+	siteName := strings.TrimSpace(payload.ProviderName)
+	if siteName == "" {
+		siteName = "YouTube"
+	}
+
+	return PageMeta{
+		Title:    title,
+		SiteName: siteName,
+		ImageURL: strings.TrimSpace(payload.ThumbnailURL),
+	}, true
+}
+
+func isYouTubeURL(rawURL string) bool {
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		return false
+	}
+
+	host := strings.ToLower(parsed.Hostname())
+	return host == "youtu.be" ||
+		host == "youtube.com" ||
+		strings.HasSuffix(host, ".youtube.com") ||
+		host == "youtube-nocookie.com" ||
+		strings.HasSuffix(host, ".youtube-nocookie.com")
 }
 
 func extractMeta(r io.Reader, fallbackTitle string) PageMeta {
